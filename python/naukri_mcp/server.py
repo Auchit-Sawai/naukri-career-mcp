@@ -71,6 +71,7 @@ class NaukriMCPServer:
             return
 
         logger.info("Initializing Naukri MCP Server...")
+        self.config = config
 
         # Initialize database
         db_path = os.path.expandvars(os.path.expanduser(config.get("database_path", os.environ.get("NAUKRI_DB_PATH", "naukri_career.db"))))
@@ -209,6 +210,22 @@ class NaukriMCPServer:
         @tool_wrapper
         async def naukri_update_employment_description(title_contains: str, description: str, confirm: bool) -> str:
             return await self.profile_tools.update_employment_description(title_contains, description, confirm)
+
+        @self.server.tool(
+            name="naukri_review_nvites",
+            description="Read every NVite (recruiter invite) in the Naukri inbox, open each one, extract recruiter e-mails and phone numbers, score the fit against the candidate/targets in the config, and return an ACTION LIST: APPLY / EMAIL (follow-up) / CALL / MAYBE / WAIT / SKIP, with reasons, JD skill gaps, call notes and DRAFT e-mails (never sent). Read-only on Naukri: only clicks the invite cards (marks them read), never Apply or Not interested. Saves the report (.md) and every JD (.json) to reports_dir."
+        )
+        @tool_wrapper
+        async def naukri_review_nvites(max_items: int = 80, only_unread: bool = False) -> str:
+            from .browser.inbox import InboxReader
+            from .tools.nvite_tools import build_report
+            items = await InboxReader(self.browser.page).read_all(max_items=max_items, only_unread=only_unread)
+            out_dir = Path(os.path.expanduser(self.config.get("reports_dir") or "~/.naukri_mcp_snapshots"))
+            if not self.config.get("candidate") or not self.config.get("targets"):
+                note = "NOTE: no 'candidate'/'targets' in naukri_mcp_config.json, so scoring uses generic defaults.\n\n"
+            else:
+                note = ""
+            return note + build_report(items, self.config, out_dir)
 
         @self.server.tool(
             name="naukri_repair_employment_dates",

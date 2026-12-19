@@ -102,6 +102,28 @@ Naukri quirks handled:
 - A previous job's form can open with "previous" ticked but the current-job layout, with no end date. Saving it turns the job into the current one. The editor toggles the status to bring back the end-date fields.
 - The client suggester can swap free text for an unrelated company on save. The client is checked in the read-back.
 
+## Reviewing recruiter invites (NVites)
+
+`naukri_review_nvites` opens every invite in the Naukri inbox (it only clicks the cards, which marks them read; it never
+clicks Apply or Not interested). For each invite it does four things:
+- extracts the recruiter e-mails and phone numbers, and flags e-mail domains that look misspelt;
+- scores the fit against your targets;
+- returns an action list: APPLY, EMAIL (follow-up), CALL, MAYBE, WAIT or SKIP, with reasons, the skills the job description asks for, and call notes;
+- writes draft e-mails. They are never sent.
+
+Put your targets and signature in your private `naukri_mcp_config.json`:
+
+```json
+{
+  "reports_dir": "<private folder>",
+  "candidate": {"name": "...", "years": 5, "phone": "...", "email": "...", "linkedin": "...", "notice": "2 months",
+                "current_role": "...", "cv_file": "<path to CV>", "pitch": ["one line", "two", "three"]},
+  "targets": {"strong": ["performance measurement", "..."], "medium": ["business analyst", "..."],
+              "negative": ["construction", "..."], "gaps": ["sql", "python"], "locations": ["Hyderabad", "Mumbai"],
+              "min_salary_lpa": 15, "strong_score": 8, "medium_score": 4}
+}
+```
+
 ## Privacy and safety
 
 - Browser cookies, profile data, resume files, application history, and database remain local by default.
