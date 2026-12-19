@@ -54,6 +54,7 @@ class JobTools:
                 try:
                     details = await self.browser.get_job_details(job["url"])
                     job_data = {**job, **details}
+                    job_data.setdefault("job_url", job["url"])  # db.save_job keys on job_url
                     job_data["search_keywords"] = keywords or []
                     job_id = await self.db.save_job(job_data)
                     job_data["db_id"] = job_id
@@ -139,6 +140,7 @@ class JobTools:
                 try:
                     details = await self.browser.get_job_details(job["url"])
                     job_data = {**job, **details}
+                    job_data.setdefault("job_url", job["url"])  # db.save_job keys on job_url
                     match_result = self._calculate_match(resume_data, job_data)
 
                     if match_result["score"] >= min_match_score:
@@ -174,7 +176,7 @@ class JobTools:
         job_skills = set(s.lower().strip() for s in job.get("skills", []))
 
         # Also extract skills from job description
-        job_text = (job.get("description", "") + " " + job.get("requirements", "")).lower()
+        job_text = ((job.get("description") or "") + " " + (job.get("requirements") or "") + " " + " ".join(job.get("skills") or [])).lower()
         for skill in resume_skills:
             if skill in job_text:
                 job_skills.add(skill)

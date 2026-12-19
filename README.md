@@ -72,6 +72,36 @@ If searches return "Cloudflare challenge", run with `headless` set to `false`; a
 
 Some Naukri pages may return access-denied responses or load incompletely in automation. Treat errors as inconclusive; do not bypass CAPTCHA or access controls.
 
+## Use your own logged-in browser (CDP mode)
+
+Start Chrome or Edge with `--remote-debugging-port=9333 --user-data-dir=<private profile dir>`, log in to Naukri there yourself,
+and set `"cdp_url": "http://localhost:9333"` in `naukri_mcp_config.json` (or `NAUKRI_CDP_URL`). The server opens its own tab in
+that browser and closes only that tab on exit. The browser starts on first use, so offline tools work without one.
+The server finds its config via `NAUKRI_MCP_CONFIG`, then `./naukri_mcp_config.json`, then `python/naukri_mcp_config.json`.
+
+## Editing the profile
+
+Every edit tool needs `confirm=true`, saves a text snapshot of the whole profile first (`~/.naukri_mcp_snapshots/`), and
+reads the section back after Save.
+
+| Tool | What it changes |
+|---|---|
+| `naukri_list_profile_entries` | read-only: employment entries and projects with dates and notice period |
+| `naukri_update_headline` | resume headline (5+ words, max 250 chars) |
+| `naukri_update_summary` | profile summary (max 1000 chars) |
+| `naukri_update_skills` | key skills set to exactly the list given (max 15, about 250 chars in total; picks Naukri's exact suggestion) |
+| `naukri_update_employment_description` | one job's description (max 4000 chars). Re-asserts current/previous status and end date, compares all employment dates and the notice period before/after, and repairs them automatically |
+| `naukri_repair_employment_dates` | make one job current (with notice period) and give previous jobs their end dates |
+| `naukri_update_project` / `naukri_add_project` | project details, client, skills; new project with dates and employment tag |
+| `naukri_upload_resume` | replace the resume file (pdf/doc/docx/rtf, max 2 MB) |
+
+Naukri quirks handled:
+- Edit drawers are fixed layers: visibility = `getClientRects()`.
+- Suggestor inputs drop pasted text: they are typed char by char, then the exact suggestion is clicked.
+- The key-skills input's maxlength shrinks to the characters left.
+- A previous job's form can open with "previous" ticked but the current-job layout, with no end date. Saving it turns the job into the current one. The editor toggles the status to bring back the end-date fields.
+- The client suggester can swap free text for an unrelated company on save. The client is checked in the read-back.
+
 ## Privacy and safety
 
 - Browser cookies, profile data, resume files, application history, and database remain local by default.

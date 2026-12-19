@@ -6,6 +6,7 @@ Playwright-based browser automation for Naukri.com interactions.
 
 import asyncio
 import os
+import re
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -18,8 +19,11 @@ logger = logging.getLogger(__name__)
 class BrowserManager:
     """Manages Playwright browser for Naukri automation."""
 
-    def __init__(self, headless: bool = True, profile_dir: Optional[str] = None):
+    def __init__(self, headless: bool = True, profile_dir: Optional[str] = None, cdp_url: Optional[str] = None):
         self.headless = headless
+        # cdp_url: attach to an already-running Chrome/Edge started with --remote-debugging-port (e.g.
+        # http://localhost:9333) and reuse the Naukri login there, instead of launching a separate browser.
+        self.cdp_url = cdp_url or os.environ.get("NAUKRI_CDP_URL") or None
         configured_profile = profile_dir or os.environ.get("NAUKRI_BROWSER_PROFILE_DIR")
         self.profile_dir = str(Path(configured_profile).expanduser()) if configured_profile else str(Path.home() / ".naukri_mcp_browser")
         self.playwright: Optional[Playwright] = None
@@ -32,6 +36,14 @@ class BrowserManager:
         """Initialize Playwright browser."""
         logger.info("Starting Playwright...")
         self.playwright = await async_playwright().start()
+
+        if self.cdp_url:
+            # Attach to the user's own browser; open our own tab and never close their browser.
+            self.browser = await self.playwright.chromium.connect_over_cdp(self.cdp_url)
+            self.context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()
+            self.page = await self.context.new_page()
+            logger.info(f"Attached to running browser at {self.cdp_url}")
+            return
 
         # Use persistent context for session persistence
         self.browser = await self.playwright.chromium.launch_persistent_context(
@@ -258,7 +270,9 @@ class BrowserManager:
 
             # Check for profile elements to confirm valid session
             try:
-                await self.page.wait_for_selector("span.fullname, .profile-header", timeout=3000)
+                # Profile page markers (2026-12 layout has hashed class names; the text is stable)
+                await self.page.wait_for_function(
+                    "() => /Profile last updated|Resume headline/.test(document.body.innerText)", timeout=8000)
                 return {
                     "valid": True,
                     "reason": "Session active",
@@ -493,20 +507,23 @@ class BrowserManager:
         if not self.page:
             raise RuntimeError("Browser not initialized")
 
-        # Build search URL
+        # Build search URL. Naukri's real search URL is /<kw>-jobs-in-<loc>?k=..&l=..;
+        # the old /jobs?k= form is ignored by Naukri and returns unrelated promoted jobs.
+        from urllib.parse import quote
+        kw = " ".join(criteria.get("keywords") or []).strip()
+        loc = (criteria.get("location") or "").strip()
+        slug_kw = "-".join(kw.lower().split()) or "all"
+        path = f"{slug_kw}-jobs" + (f"-in-{'-'.join(loc.lower().split())}" if loc else "")
         params = []
-        if criteria.get("keywords"):
-            params.append(f"k={'%20'.join(criteria['keywords'])}")
-        if criteria.get("location"):
-            params.append(f"l={criteria['location']}")
+        if kw:
+            params.append(f"k={quote(kw)}")
+        if loc:
+            params.append(f"l={quote(loc.lower())}")
         if criteria.get("experience_min"):
             params.append(f"experience={criteria['experience_min']}")
-        if criteria.get("salary_min"):
-            params.append(f"salary={criteria['salary_min']}")
-
-        search_url = f"https://www.naukri.com/jobs?{'&'.join(params)}"
         if criteria.get("posted_within_days"):
-            search_url += f"&postedWithin={criteria['posted_within_days']}"
+            params.append(f"jobAge={criteria['posted_within_days']}")
+        search_url = f"https://www.naukri.com/{path}" + (f"?{'&'.join(params)}" if params else "")
 
         logger.info(f"Searching jobs: {search_url}")
         await self.page.goto(search_url, wait_until="domcontentloaded", timeout=60000)
@@ -617,15 +634,15 @@ class BrowserManager:
             };
 
             // Try multiple selectors for each field
-            const title = getText("h1.jd-header-title, h1.job-title, .jd-header-title, .job-title");
-            const company = getText(".jd-header-comp-name, .company-name, .jd-comp-name");
-            const location = getText(".jd-header-location, .location, .job-location");
-            const experience = getText(".exp, .experience, .job-experience");
-            const salary = getText(".salary, .sal, .jd-salary");
-            const description = getText(".job-desc, .job-description, .description, .JD-description");
-            const description_html = getHtml(".job-desc, .job-description, .description, .JD-description");
-            const requirements = getText(".requirements, .key-requirements, .JD-requirements");
-            const skills = Array.from(document.querySelectorAll(".key-skills .skill, .tags .tag, .chip, .skill-tag")).map(el => el.innerText.trim());
+            const title = getText("h1[class*='jd-header-title'], h1.jd-header-title, h1.job-title, h1");
+            const company = getText("[class*='jd-header-comp-name'] a, [class*='jd-header-comp-name'], .jd-header-comp-name, .company-name");
+            const location = getText("[class*='jhc__location'], .jd-header-location, .job-location");
+            const experience = getText("[class*='jhc__exp__'] span, [class*='jhc__exp__'], .exp, .experience");
+            const salary = getText("[class*='jhc__salary'], .salary, .jd-salary");
+            const description = getText("[class*='job-desc-container'] [class*='dang-inner-html'], [class*='job-desc-container'], .job-desc, .job-description");
+            const description_html = getHtml("[class*='job-desc-container'] [class*='dang-inner-html'], [class*='job-desc-container'], .job-desc, .job-description");
+            const requirements = getText("[class*='other-details'], .requirements, .key-requirements");
+            const skills = Array.from(document.querySelectorAll("[class*='key-skill'] a[class*='chip'], [class*='key-skill'] [class*='chip'], .key-skills .skill, .skill-tag")).map(el => el.innerText.trim()).filter((v, i, a) => v && a.indexOf(v) === i);
             const posted_date = getText(".posted-date, .job-posted, .posted-on");
             const job_type = getText(".job-type, .employment-type, .jobType");
             const company_description = getText(".company-desc, .about-company, .company-description");
@@ -658,76 +675,30 @@ class BrowserManager:
             };
         }""")
 
+        # Naukri job id = trailing digits of the listing URL; db.jobs.job_id is NOT NULL.
+        m = re.search(r"-(\d{9,})(?:[/?#]|$)", job_url)
+        job_data["job_id"] = m.group(1) if m else job_url
+        job_data["job_url"] = job_url
         return job_data
 
+    # Profile edits go through ProfileEditor (open pencil -> fill -> Save -> read back, snapshot first).
+    @staticmethod
+    def _as_result(r: Dict[str, Any]) -> Dict[str, Any]:
+        r = dict(r)
+        r.setdefault("message", "saved and read back" if r.get("success") else r.get("error", "not verified"))
+        return r
+
     async def update_profile_headline(self, new_headline: str) -> Dict[str, Any]:
-        """Update profile headline."""
-        if not self.page:
-            raise RuntimeError("Browser not initialized")
-
-        await self.page.goto("https://www.naukri.com/mnjuser/profile", wait_until="networkidle")
-
-        # Click edit headline
-        try:
-            await self.page.click(".profile-headline .edit, .headline .edit-btn, [data-testid='edit-headline']", timeout=5000)
-            await self.page.wait_for_selector("input[name='headline'], textarea[name='headline']", timeout=5000)
-
-            # Fill new headline
-            await self.page.fill("input[name='headline'], textarea[name='headline']", new_headline)
-
-            # Save
-            await self.page.click("button:has-text('Save'), .save-btn, [data-testid='save-headline']")
-            await self.page.wait_for_timeout(2000)
-
-            return {"success": True, "message": "Headline updated"}
-        except Exception as e:
-            logger.error(f"Failed to update headline: {e}")
-            return {"success": False, "error": str(e)}
+        await self.ensure_started()
+        return self._as_result(await self.editor().update_headline(new_headline))
 
     async def update_profile_summary(self, new_summary: str) -> Dict[str, Any]:
-        """Update profile summary."""
-        if not self.page:
-            raise RuntimeError("Browser not initialized")
-
-        await self.page.goto("https://www.naukri.com/mnjuser/profile", wait_until="networkidle")
-
-        try:
-            await self.page.click(".profile-summary .edit, .summary .edit-btn, [data-testid='edit-summary']", timeout=5000)
-            await self.page.wait_for_selector("textarea[name='summary'], .summary-editor", timeout=5000)
-
-            await self.page.fill("textarea[name='summary'], .summary-editor", new_summary)
-            await self.page.click("button:has-text('Save'), .save-btn, [data-testid='save-summary']")
-            await self.page.wait_for_timeout(2000)
-
-            return {"success": True, "message": "Summary updated"}
-        except Exception as e:
-            logger.error(f"Failed to update summary: {e}")
-            return {"success": False, "error": str(e)}
+        await self.ensure_started()
+        return self._as_result(await self.editor().update_summary(new_summary))
 
     async def update_profile_skills(self, skills: List[str]) -> Dict[str, Any]:
-        """Update profile skills."""
-        if not self.page:
-            raise RuntimeError("Browser not initialized")
-
-        await self.page.goto("https://www.naukri.com/mnjuser/profile", wait_until="networkidle")
-
-        try:
-            await self.page.click(".key-skills .edit, .skills .edit-btn, [data-testid='edit-skills']", timeout=5000)
-            await self.page.wait_for_selector(".skill-input, input[placeholder*='skill']", timeout=5000)
-
-            # Clear existing and add new skills
-            for skill in skills:
-                await self.page.fill(".skill-input, input[placeholder*='skill']", skill)
-                await self.page.press(".skill-input, input[placeholder*='skill']", "Enter")
-                await self.page.wait_for_timeout(500)
-
-            await self.page.click("button:has-text('Save'), .save-btn, [data-testid='save-skills']")
-            await self.page.wait_for_timeout(2000)
-
-            return {"success": True, "message": f"Updated {len(skills)} skills"}
-        except Exception as e:
-            logger.error(f"Failed to update skills: {e}")
-            return {"success": False, "error": str(e)}
+        await self.ensure_started()
+        return self._as_result(await self.editor().set_key_skills(skills))
 
     async def apply_to_job(self, job_url: str) -> Dict[str, Any]:
         """Apply to a job (requires manual confirmation)."""
@@ -748,12 +719,33 @@ class BrowserManager:
             logger.error(f"Failed to apply: {e}")
             return {"success": False, "error": str(e)}
 
-    async def close(self) -> None:
-        """Close browser."""
-        if self.context:
-            await self.context.close()
+    async def ensure_started(self) -> None:
+        """Start (or restart) the browser on first use, so the server itself starts without one."""
+        if self.page is not None and not self.page.is_closed():
+            return
         if self.playwright:
-            await self.playwright.stop()
+            try:
+                await self.playwright.stop()
+            except Exception:
+                pass
+            self.playwright = None
+        await self.initialize()
+
+    def editor(self, snapshot_dir: Optional[str] = None):
+        from .profile_editor import ProfileEditor
+        return ProfileEditor(self.page, snapshot_dir)
+
+    async def close(self) -> None:
+        """Close our tab/browser. In CDP mode only our tab is closed; the user's browser keeps running."""
+        try:
+            if self.cdp_url:
+                if self.page and not self.page.is_closed():
+                    await self.page.close()
+            elif self.context:
+                await self.context.close()
+        finally:
+            if self.playwright:
+                await self.playwright.stop()
         logger.info("Browser closed")
 
     async def take_screenshot(self, path: str) -> None:

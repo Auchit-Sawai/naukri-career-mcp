@@ -41,6 +41,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+OFFLINE_TOOLS = {
+    "naukri_parse_resume", "naukri_track_application", "naukri_update_application_status",
+    "naukri_get_applications", "naukri_get_application_stats", "naukri_export_data",
+}
+
+
 class NaukriMCPServer:
     """Main MCP Server for Naukri Career Management using MCP 2.3.0+ API."""
 
@@ -75,9 +81,11 @@ class NaukriMCPServer:
         # Initialize browser manager
         headless = config.get("headless", True)
         browser_profile_dir = os.path.expandvars(os.path.expanduser(config.get("browser_profile_dir", os.environ.get("NAUKRI_BROWSER_PROFILE_DIR", "")))) or None
-        self.browser = BrowserManager(headless=headless, profile_dir=browser_profile_dir)
-        await self.browser.initialize()
-        logger.info(f"Browser initialized (headless={headless}, profile_dir={browser_profile_dir})")
+        cdp_url = config.get("cdp_url") or os.environ.get("NAUKRI_CDP_URL") or None
+        self.browser = BrowserManager(headless=headless, profile_dir=browser_profile_dir, cdp_url=cdp_url)
+        # The browser starts on first use (ensure_started), so offline tools work without one
+        # and a missing Chromium / closed debug browser no longer kills the whole server.
+        logger.info(f"Browser deferred (headless={headless}, profile_dir={browser_profile_dir}, cdp_url={cdp_url})")
 
         # Initialize tool modules
         self.profile_tools = ProfileTools(self.db, self.browser)
@@ -99,6 +107,8 @@ class NaukriMCPServer:
             @functools.wraps(func)
             async def wrapper(*args, **kwargs) -> str:
                 try:
+                    if func.__name__ not in OFFLINE_TOOLS:
+                        await self.browser.ensure_started()
                     return await func(*args, **kwargs)
                 except Exception as e:
                     logger.exception(f"Error in tool {func.__name__}")
@@ -153,7 +163,7 @@ class NaukriMCPServer:
 
         @self.server.tool(
             name="naukri_update_headline",
-            description="Update professional headline with optimized version. Requires explicit confirmation."
+            description="Replace the resume headline (5+ words, max 250 chars). Snapshot first, read back after. Requires confirm=true."
         )
         @tool_wrapper
         async def naukri_update_headline(
@@ -164,7 +174,7 @@ class NaukriMCPServer:
 
         @self.server.tool(
             name="naukri_update_summary",
-            description="Update profile summary with optimized version. Requires explicit confirmation."
+            description="Replace the profile summary (max 1000 chars). Snapshot first, read back after. Requires confirm=true."
         )
         @tool_wrapper
         async def naukri_update_summary(
@@ -175,7 +185,7 @@ class NaukriMCPServer:
 
         @self.server.tool(
             name="naukri_update_skills",
-            description="Update technical/functional skills with optimized keywords. Requires explicit confirmation."
+            description="Set key skills to EXACTLY this list (max 15 skills, about 250 chars in total): removes chips not in the list, adds missing ones by picking Naukri's exact suggestion; reports skipped ones. Requires confirm=true."
         )
         @tool_wrapper
         async def naukri_update_skills(
@@ -185,15 +195,58 @@ class NaukriMCPServer:
             return await self.profile_tools.update_skills(skills, confirm)
 
         @self.server.tool(
-            name="naukri_update_experience",
-            description="Update employment history from resume data. Note: Complex experience edits may require manual Naukri UI interaction."
+            name="naukri_list_profile_entries",
+            description="List the employment entries and projects on the Naukri profile (titles, dates, notice period) as they appear now. Read-only; use before updating one."
         )
         @tool_wrapper
-        async def naukri_update_experience(
-            experience: List[Dict[str, Any]],
-            confirm: bool
-        ) -> str:
-            return await self.profile_tools.update_experience(experience, confirm)
+        async def naukri_list_profile_entries() -> str:
+            return await self.profile_tools.list_entries()
+
+        @self.server.tool(
+            name="naukri_update_employment_description",
+            description="Replace the job description of ONE employment entry (matched by text in its title/company). Max 4000 chars, newlines kept. Saves a profile snapshot first, keeps a previous job 'previous', and after Save compares every employment date and the notice period; any change is reported as WARNING. Requires confirm=true."
+        )
+        @tool_wrapper
+        async def naukri_update_employment_description(title_contains: str, description: str, confirm: bool) -> str:
+            return await self.profile_tools.update_employment_description(title_contains, description, confirm)
+
+        @self.server.tool(
+            name="naukri_repair_employment_dates",
+            description="Repair employment status: make the entry matching current_title_contains the CURRENT job (with notice, e.g. '2 Months') and give previous jobs that wrongly show 'to Present' their end date via previous_end_dates, e.g. {\"Acme\": \"Jan 2023\"}. Use after a WARNING from naukri_update_employment_description. Requires confirm=true."
+        )
+        @tool_wrapper
+        async def naukri_repair_employment_dates(current_title_contains: str, confirm: bool, notice: Optional[str] = None,
+                                                 previous_end_dates: Optional[Dict[str, str]] = None) -> str:
+            return await self.profile_tools.repair_employment_dates(current_title_contains, notice, previous_end_dates, confirm)
+
+        @self.server.tool(
+            name="naukri_update_project",
+            description="Change ONE existing project (matched by text in its title): any of details, client text, skills-used text; omitted fields are kept. Snapshot first; after Save the details and the client are read back (Naukri's client suggester can swap the client for another company). Requires confirm=true."
+        )
+        @tool_wrapper
+        async def naukri_update_project(title_contains: str, confirm: bool, details: Optional[str] = None,
+                                        skills_used: Optional[str] = None, client: Optional[str] = None) -> str:
+            return await self.profile_tools.update_project(title_contains, details, skills_used, client, confirm)
+
+        @self.server.tool(
+            name="naukri_add_project",
+            description="Add a new project. start_month/end_month as Naukri shows them (Jan..Dec). tag = employment label exactly as Naukri lists it, e.g. 'Data Analyst - Acme Corp'. Refuses a duplicate title. Requires confirm=true."
+        )
+        @tool_wrapper
+        async def naukri_add_project(title: str, details: str, start_year: str, start_month: str, confirm: bool,
+                                     in_progress: bool = True, end_year: Optional[str] = None, end_month: Optional[str] = None,
+                                     client: Optional[str] = None, tag: Optional[str] = None) -> str:
+            return await self.profile_tools.add_project(confirm, title=title, details=details, start_year=start_year,
+                                                        start_month=start_month, in_progress=in_progress, end_year=end_year,
+                                                        end_month=end_month, client=client, tag=tag)
+
+        @self.server.tool(
+            name="naukri_upload_resume",
+            description="Upload a resume file (pdf/doc/docx/rtf, max 2 MB) to Naukri; it REPLACES the current resume. Verifies the new file name shows on the profile. Requires confirm=true."
+        )
+        @tool_wrapper
+        async def naukri_upload_resume(file_path: str, confirm: bool) -> str:
+            return await self.profile_tools.upload_resume(file_path, confirm)
 
         @self.server.tool(
             name="naukri_update_preferences",
@@ -502,11 +555,20 @@ class NaukriMCPServer:
 async def main():
     """Main entry point."""
     # Load config from file or environment
-    config_path = Path("naukri_mcp_config.json")
+    # NAUKRI_MCP_CONFIG, else ./naukri_mcp_config.json, else the one next to this package (python/)
+    candidates = [os.environ.get("NAUKRI_MCP_CONFIG"), "naukri_mcp_config.json",
+                  str(Path(__file__).resolve().parent.parent / "naukri_mcp_config.json")]
     config = {}
-    if config_path.exists():
-        with open(config_path) as f:
-            config = json.load(f)
+    for c in candidates:
+        if c and Path(c).exists():
+            with open(c, encoding="utf-8") as f:
+                config = json.load(f)
+            base = Path(c).resolve().parent
+            db = config.get("database_path")
+            if db and not Path(os.path.expanduser(db)).is_absolute():
+                config["database_path"] = str(base / db)  # relative db path = next to the config file
+            logger.info(f"Config: {c}")
+            break
 
     server = NaukriMCPServer()
     try:

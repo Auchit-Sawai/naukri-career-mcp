@@ -399,29 +399,73 @@ class ProfileTools:
 
         return "PROFILE CHANGES APPLIED\n" + "\n".join(results)
 
+    @staticmethod
+    def _report(label: str, result: Dict[str, Any]) -> str:
+        import json as _json
+        status = "SAVED + READ BACK" if result.get("success") else "NOT DONE / NOT VERIFIED"
+        if result.get("WARNING"):
+            status = "SAVED WITH WARNING"
+        return f"{label}: {status}\n" + _json.dumps(result, indent=2, ensure_ascii=False)
+
     async def update_headline(self, new_headline: str, confirm: bool) -> str:
-        """Update professional headline directly."""
+        """Update the resume headline (5+ words, max 250 chars)."""
         if not confirm:
             return "Headline update cancelled. No changes made."
-
-        result = await self.browser.update_profile_headline(new_headline)
-        return f"Headline Update: {'Success' if result['success'] else 'Failed'} - {result.get('message', result.get('error'))}"
+        await self.browser.ensure_started()
+        return self._report("Headline", await self.browser.editor().update_headline(new_headline))
 
     async def update_summary(self, new_summary: str, confirm: bool) -> str:
-        """Update profile summary directly."""
+        """Update the profile summary (max 1000 chars)."""
         if not confirm:
             return "Summary update cancelled. No changes made."
-
-        result = await self.browser.update_profile_summary(new_summary)
-        return f"Summary Update: {'Success' if result['success'] else 'Failed'} - {result.get('message', result.get('error'))}"
+        await self.browser.ensure_started()
+        return self._report("Profile summary", await self.browser.editor().update_summary(new_summary))
 
     async def update_skills(self, skills: List[str], confirm: bool) -> str:
-        """Update skills directly."""
+        """Replace key skills with exactly this list (max 15, ~250 chars)."""
         if not confirm:
             return "Skills update cancelled. No changes made."
+        await self.browser.ensure_started()
+        return self._report("Key skills", await self.browser.editor().set_key_skills(skills))
 
-        result = await self.browser.update_profile_skills(skills)
-        return f"Skills Update: {'Success' if result['success'] else 'Failed'} - {result.get('message', result.get('error'))}"
+    async def list_entries(self) -> str:
+        import json as _json
+        await self.browser.ensure_started()
+        ed = self.browser.editor()
+        await ed.open_profile()
+        return _json.dumps({"employment": await ed.list_employment(), "projects": await ed.list_projects()}, indent=2, ensure_ascii=False)
+
+    async def update_employment_description(self, title_contains: str, description: str, confirm: bool) -> str:
+        if not confirm:
+            return "Employment update cancelled. No changes made."
+        await self.browser.ensure_started()
+        return self._report("Employment", await self.browser.editor().update_employment_description(title_contains, description))
+
+    async def repair_employment_dates(self, current_title_contains: str, notice: Optional[str],
+                                      previous_end_dates: Optional[Dict[str, str]], confirm: bool) -> str:
+        if not confirm:
+            return "Repair cancelled. No changes made."
+        await self.browser.ensure_started()
+        return self._report("Employment repair", await self.browser.editor().repair_employment_dates(
+            current_title_contains, notice, previous_end_dates))
+
+    async def update_project(self, title_contains: str, details: Optional[str], skills_used: Optional[str], client: Optional[str], confirm: bool) -> str:
+        if not confirm:
+            return "Project update cancelled. No changes made."
+        await self.browser.ensure_started()
+        return self._report("Project", await self.browser.editor().update_project(title_contains, details, skills_used, client))
+
+    async def add_project(self, confirm: bool, **kw) -> str:
+        if not confirm:
+            return "Add project cancelled. No changes made."
+        await self.browser.ensure_started()
+        return self._report("New project", await self.browser.editor().add_project(**kw))
+
+    async def upload_resume(self, file_path: str, confirm: bool) -> str:
+        if not confirm:
+            return "Resume upload cancelled. No changes made."
+        await self.browser.ensure_started()
+        return self._report("Resume upload", await self.browser.editor().upload_resume(file_path))
 
     async def update_experience(self, experience: List[Dict], confirm: bool) -> str:
         """Update employment history (placeholder - complex UI interaction)."""
