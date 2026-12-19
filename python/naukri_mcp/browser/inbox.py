@@ -82,7 +82,10 @@ class InboxReader:
             await asyncio.sleep(2.6)
             detail = await self._ev("(()=>{const d=document.querySelector('section.card-details-container');return d?d.innerText:''})()")
             html = await self._ev("(()=>{const d=document.querySelector('section.card-details-container');return d?d.innerHTML:''})()")
+            link = await self._ev("(()=>{const d=document.querySelector('section.card-details-container');"
+                                  "const a=d&&[...d.querySelectorAll('a[href*=job-listings]')][0];return a?a.href:null})()")
             info = parse_card(card.split("\n"))
+            info["job_url"] = link
             if info["title"] and info["title"][:25].lower() not in detail.lower():
                 info["detail_mismatch"] = True  # pane did not switch to this card
             emails = [e for e in dict.fromkeys(EMAIL_RE.findall(detail + " " + html)) if not IGNORE_EMAIL.search(e)]

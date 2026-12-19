@@ -74,9 +74,19 @@ def score_nvite(item: Dict[str, Any], targets: Dict[str, Any], candidate: Dict[s
     warnings = [w for w in (_domain_warning(e, names) for e in item.get("emails", [])) if w]
     if item.get("detail_mismatch"):
         warnings.append("detail pane did not match the card: re-check this NVite by hand")
+    # Naukri's own job match score (job page). Auchit's rule 2026-12-19: 3+ criteria matched, or Keyskills matched = must apply.
+    ms = item.get("match_score") or []
+    n_match = sum(1 for m in ms if m.get("matched"))
+    key_ok = any(m.get("matched") and "keyskill" in m.get("criterion", "").lower().replace(" ", "") for m in ms)
+    must = bool(ms) and (n_match >= 3 or key_ok)
+    naukri_match = (f"{n_match}/{len(ms)}" + (" incl. Keyskills" if key_ok else "")) if ms else None
     # action
     contact = bool(item.get("emails") or item.get("phones"))
-    if fit == "low":
+    if must and not item.get("applied"):
+        action = "MUST APPLY" + (" + EMAIL" if item.get("emails") else (" + CALL" if item.get("phones") else ""))
+        if item.get("company_site_apply"):
+            action += " (on company site)"
+    elif fit == "low" and not must:
         action = "SKIP"
     elif not item.get("applied"):
         base = "APPLY" if fit == "strong" else "MAYBE (read JD)"
@@ -87,7 +97,7 @@ def score_nvite(item: Dict[str, Any], targets: Dict[str, Any], candidate: Dict[s
         action = "CALL / WHATSAPP" if item.get("whatsapp") else "CALL"
     else:
         action = "WAIT (applied, no contact given)"
-    return {"fit": fit, "score": score, "why": why, "matched": strong, "gaps_mentioned": gaps, "action": action,
+    return {"fit": fit, "score": score, "why": why, "matched": strong, "naukri_match": naukri_match, "must_apply": must, "gaps_mentioned": gaps, "action": action,
             "has_contact": contact, "warnings": warnings}
 
 
@@ -145,7 +155,8 @@ def call_notes(item: Dict[str, Any], review: Dict[str, Any], candidate: Dict[str
             ". Can I share my CV, and what are the next steps?'")
 
 
-ORDER = {"APPLY + EMAIL": 0, "APPLY + CALL": 1, "APPLY": 2, "EMAIL (follow-up)": 3, "CALL / WHATSAPP": 4, "CALL": 4,
+ORDER = {"MUST APPLY + EMAIL": -3, "MUST APPLY + CALL": -2, "MUST APPLY": -1, "MUST APPLY (on company site)": -1,
+         "MUST APPLY + EMAIL (on company site)": -3, "MUST APPLY + CALL (on company site)": -2, "APPLY + EMAIL": 0, "APPLY + CALL": 1, "APPLY": 2, "EMAIL (follow-up)": 3, "CALL / WHATSAPP": 4, "CALL": 4,
          "MAYBE (read JD) + EMAIL": 5, "MAYBE (read JD) + CALL": 5, "MAYBE (read JD)": 6,
          "WAIT (applied, no contact given)": 7, "SKIP": 9}
 
@@ -169,13 +180,17 @@ def build_report(items: List[Dict[str, Any]], config: Dict[str, Any], out_dir: P
         return r.get("company") or (f"via {r['recruiter']}" if r.get("recruiter") else "") or r.get("hiring_for") or ""
 
     lines = [f"NVITE REVIEW {datetime.now():%Y-%m-%d %H:%M} — {len(rows)} invites read (nothing applied, declined or sent)", ""]
-    act = [r for r in rows if r["fit"] == "strong" or (r["fit"] == "medium" and not r["action"].startswith("WAIT"))]
+    act = [r for r in rows if r["action"].startswith("MUST") or r["fit"] == "strong"
+           or (r["fit"] == "medium" and not r["action"].startswith("WAIT"))]
     waiting = [r for r in rows if r["fit"] == "medium" and r["action"].startswith("WAIT")]
     lines.append(f"ACTION LIST ({len(act)}):")
     for r in act:
         c = ", ".join(r["emails"] + r["phones"]) or "no contact"
-        lines.append(f"- [{r['action']}] [{r['fit']} {r['score']}] {r['title']} | {org(r)} | {r['location']} | "
-                     f"{r.get('exp_min')}-{r.get('exp_max')} yrs | {r['salary']} | {r['date']} | {c}")
+        nm = f" [Naukri match {r['naukri_match']}]" if r.get("naukri_match") else ""
+        lines.append(f"- [{r['action']}]{nm} [{r['fit']} {r['score']}] {r['title']} | {org(r)} | {r['location']} | "
+                     f"{r.get('exp_min')}-{r.get('exp_max')} yrs | {r['salary']} | {r.get('date', '')} | {c}")
+        if r.get("job_url") or r.get("url"):
+            lines.append(f"    {r.get('job_url') or r.get('url')}")
         if r["why"]:
             lines.append(f"    why: {'; '.join(r['why'])}")
         if r["gaps_mentioned"]:

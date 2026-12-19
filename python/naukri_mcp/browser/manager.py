@@ -675,6 +675,14 @@ class BrowserManager:
             };
         }""")
 
+        # Naukri "Job match score" (Early Applicant / Keyskills / Location / Work Experience): tick = matched
+        job_data["match_score"] = await self.page.evaluate("""() => [...document.querySelectorAll('[class*=MS__details]')]
+            .map(e => ({criterion: (e.innerText || '').trim(), matched: !!e.querySelector('[class*=check]')}))""")
+        btns = await self.page.evaluate("""() => [...document.querySelectorAll('button, a')]
+            .filter(e => e.getClientRects().length && /apply/i.test(e.innerText || '')).map(e => (e.innerText || '').trim()).slice(0, 4)""")
+        job_data["apply_buttons"] = btns
+        job_data["applied"] = any(b.lower().startswith("applied") for b in btns)
+        job_data["company_site_apply"] = any("company site" in b.lower() for b in btns)
         # Naukri job id = trailing digits of the listing URL; db.jobs.job_id is NOT NULL.
         m = re.search(r"-(\d{9,})(?:[/?#]|$)", job_url)
         job_data["job_id"] = m.group(1) if m else job_url

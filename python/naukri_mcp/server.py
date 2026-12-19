@@ -213,13 +213,24 @@ class NaukriMCPServer:
 
         @self.server.tool(
             name="naukri_review_nvites",
-            description="Read every NVite (recruiter invite) in the Naukri inbox, open each one, extract recruiter e-mails and phone numbers, score the fit against the candidate/targets in the config, and return an ACTION LIST: APPLY / EMAIL (follow-up) / CALL / MAYBE / WAIT / SKIP, with reasons, JD skill gaps, call notes and DRAFT e-mails (never sent). Read-only on Naukri: only clicks the invite cards (marks them read), never Apply or Not interested. Saves the report (.md) and every JD (.json) to reports_dir."
+            description="Read every NVite (recruiter invite) in the Naukri inbox, open each one, extract recruiter e-mails and phone numbers, score the fit against the candidate/targets in the config, and Naukri's own job match score from each job page (3+ matched or Keyskills matched = MUST APPLY), and return an ACTION LIST: MUST APPLY / APPLY / EMAIL (follow-up) / CALL / MAYBE / WAIT / SKIP, with reasons, JD skill gaps, call notes and DRAFT e-mails (never sent). Read-only on Naukri: only clicks the invite cards (marks them read), never Apply or Not interested. Saves the report (.md) and every JD (.json) to reports_dir."
         )
         @tool_wrapper
-        async def naukri_review_nvites(max_items: int = 80, only_unread: bool = False) -> str:
+        async def naukri_review_nvites(max_items: int = 80, only_unread: bool = False, check_match_score: bool = True) -> str:
             from .browser.inbox import InboxReader
             from .tools.nvite_tools import build_report
             items = await InboxReader(self.browser.page).read_all(max_items=max_items, only_unread=only_unread)
+            if check_match_score:
+                for it in items:
+                    if not it.get("job_url"):
+                        continue
+                    try:
+                        jd = await self.browser.get_job_details(it["job_url"])
+                        it["match_score"] = jd.get("match_score") or []
+                        it["company_site_apply"] = jd.get("company_site_apply", False)
+                        it["applied"] = it.get("applied") or jd.get("applied", False)
+                    except Exception as e:
+                        logger.warning(f"match score not read for {it['job_url']}: {e}")
             out_dir = Path(os.path.expanduser(self.config.get("reports_dir") or "~/.naukri_mcp_snapshots"))
             if not self.config.get("candidate") or not self.config.get("targets"):
                 note = "NOTE: no 'candidate'/'targets' in naukri_mcp_config.json, so scoring uses generic defaults.\n\n"

@@ -111,6 +111,10 @@ clicks Apply or Not interested). For each invite it does four things:
 - returns an action list: APPLY, EMAIL (follow-up), CALL, MAYBE, WAIT or SKIP, with reasons, the skills the job description asks for, and call notes;
 - writes draft e-mails. They are never sent.
 
+It also opens each invite's job page and reads Naukri's own "Job match score" (Early Applicant, Keyskills, Location, Work
+Experience). A job with 3 or more criteria matched, or with Keyskills matched, is listed first as MUST APPLY.
+`naukri_get_job_details` returns the same score, plus whether you have already applied or the job is "Apply on company site".
+
 Put your targets and signature in your private `naukri_mcp_config.json`:
 
 ```json
